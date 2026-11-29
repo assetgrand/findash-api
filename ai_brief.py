@@ -433,6 +433,74 @@ Rules:
 
 
 # ---------------------------------------------------------------------------
+# Public data context (Congress + US contracts)
+# ---------------------------------------------------------------------------
+
+def _public_smart_money(ticker: str) -> Dict[str, Any]:
+    """Congress disclosures + recent federal awards context (best-effort, never raises)."""
+    t = (ticker or "").upper().strip()
+    out: Dict[str, Any] = {
+        "congress": {"ok": False, "count": 0, "results": []},
+        "gov_contracts": {"ok": False, "count": 0, "results": []},
+    }
+    try:
+        import congress_trades as ct
+        c = ct.trades_for_ticker(t, limit=8, min_stars=1)
+        if isinstance(c, dict):
+            rows = list(c.get("results") or [])[:8]
+            out["congress"] = {
+                "ok": bool(c.get("ok", True)),
+                "count": len(rows),
+                "results": [
+                    {
+                        "representative": r.get("representative") or r.get("name"),
+                        "action": r.get("action"),
+                        "ticker": r.get("ticker"),
+                        "amount": r.get("amount") or r.get("amount_range"),
+                        "transaction_date": r.get("transaction_date") or r.get("date"),
+                        "importance_stars": r.get("importance_stars"),
+                    }
+                    for r in rows
+                ],
+            }
+    except Exception as e:
+        out["congress"]["error"] = str(e)[:120]
+    try:
+        import gov_contracts as gov
+        # Prefer company name = ticker symbol keywords (works for many large awards feeds)
+        g = gov.search_awarded_contracts(
+            keywords=[t],
+            recipient_name=None,
+            days=120,
+            limit=6,
+            page=1,
+            min_amount=None,
+            min_stars=1,
+        )
+        if isinstance(g, dict) and not g.get("ok") and hasattr(gov, "latest_awarded_contracts"):
+            g = {"ok": True, "results": []}
+        rows = list((g or {}).get("results") or [])[:6]
+        out["gov_contracts"] = {
+            "ok": bool((g or {}).get("ok", True)),
+            "count": len(rows),
+            "results": [
+                {
+                    "recipient_name": r.get("recipient_name"),
+                    "amount": r.get("amount"),
+                    "description": (r.get("description") or "")[:180],
+                    "agency": r.get("agency"),
+                    "start_date": r.get("start_date"),
+                    "importance_stars": r.get("importance_stars") or r.get("stars"),
+                }
+                for r in rows
+            ],
+        }
+    except Exception as e:
+        out["gov_contracts"]["error"] = str(e)[:120]
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -456,6 +524,30 @@ def build_brief(ticker: str, use_cache: bool = True) -> Dict[str, Any]:
     headlines = fetch_headlines(t, limit=MAX_HEADLINES)
     news = _agent_news(t, headlines)
     risk = _agent_risk(t, news, headlines)
+    public = _public_smart_money(t)
+    # Fold public-data hints into editor context via risk/counterpoints side channel
+    try:
+        c_n = int(public.get("congress", {}).get("count") or 0)
+        g_n = int(public.get("gov_contracts", {}).get("count") or 0)
+        extra_risks = list(risk.get("risks") or [])
+        extra_cp = list(risk.get("counterpoints") or [])
+        if c_n:
+            buys = sum(1 for r in public["congress"].get("results") or [] if str(r.get("action") or "").lower() == "buy")
+            sells = sum(1 for r in public["congress"].get("results") or [] if str(r.get("action") or "").lower() == "sell")
+            extra_cp.append(
+                f"Recent Congress STOCK Act disclosures for {t}: {c_n} filings "
+                f"(buy-ish={buys}, sell-ish={sells}). Disclosure lag applies; not a signal."
+            )
+        if g_n:
+            extra_cp.append(
+                f"Recent US federal award mentions linked to keyword {t}: {g_n} contracts "
+                f"(size/agency context only; mapping can be imprecise)."
+            )
+        risk = dict(risk)
+        risk["risks"] = extra_risks
+        risk["counterpoints"] = extra_cp
+    except Exception:
+        pass
     final = _agent_editor(t, news, risk, n_headlines=len(headlines))
 
     out: Dict[str, Any] = {
@@ -471,11 +563,14 @@ def build_brief(ticker: str, use_cache: bool = True) -> Dict[str, Any]:
             for h in headlines[:MAX_HEADLINES]
         ],
         "n_headlines": len(headlines),
+        "congress_context": public.get("congress"),
+        "gov_contracts_context": public.get("gov_contracts"),
         "model": GEMINI_MODEL,
-        "engine": _BUILD,
+        "engine": "ai-brief-v3-public-data",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "cached": False,
-        "disclaimer": _DISCLAIMER,
+        "disclaimer": _DISCLAIMER
+        + " Includes optional Congress / federal-award context from public sources.",
     }
     _cache_set(t, out)
     return out

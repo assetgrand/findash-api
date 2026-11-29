@@ -26,8 +26,8 @@ import requests
 # Macierz planów (zgodnie z produktem)
 # ---------------------------------------------------------------------------
 # Demo:     2× analyze (1M lub 3M) / miesiąc kalendarzowy UTC
-# Standard: 1M/3M, fundamenty, tech (w analyze), raporty, strategy backtest, 3Y
-# Pro:      Standard + hybrid + signals + portfolio (gdy będzie endpoint)
+# Standard: research + Hybrid + Signals + crypto (bez AI Brief / gov modules)
+# Pro:      Standard + AI Brief + US Contracts + Congress (+ portfolio watch)
 
 PLAN_FEATURES: Dict[str, Set[str]] = {
     "demo": {
@@ -42,7 +42,8 @@ PLAN_FEATURES: Dict[str, Set[str]] = {
         "backtest_forecast",
         "backtest_strategy",
         "crypto",
-        "ai_brief",
+        "hybrid",
+        "signals",
     },
     "pro": {
         "analyze",
@@ -58,6 +59,7 @@ PLAN_FEATURES: Dict[str, Set[str]] = {
         "portfolio",
         "ai_brief",
         "congress_trades",
+        "gov_contracts",
     },
 }
 
@@ -613,7 +615,13 @@ def require_feature(prof: Dict[str, Any], feature: str) -> None:
     prof = enforce_subscription_access(dict(prof) if prof else {})
     plan = (prof.get("plan") or "demo").lower()
     if not plan_allows(plan, feature):
-        need = "pro" if feature in ("hybrid", "signals", "portfolio") else "standard"
+        pro_only = {
+            "ai_brief",
+            "congress_trades",
+            "gov_contracts",
+            "portfolio",
+        }
+        need = "pro" if feature in pro_only else "standard"
         raise PermissionError(
             f"Feature '{feature}' requires plan {need}+ (your plan: {plan})."
         )

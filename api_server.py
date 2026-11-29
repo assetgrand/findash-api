@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "watchlist-us15-world10-v1"
+API_BUILD = "plans-ai-pro-portfolio-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -2501,8 +2501,10 @@ def gov_contracts(
     min_stars: int = Query(1, ge=1, le=3, description="Min importance stars 1-3"),
     sort: str = Query("Start Date", description="Start Date | Award Amount | End Date"),
     order: str = Query("desc", description="desc = najnowsze / największe pierwsze"),
+    prof: Dict[str, Any] = Depends(get_profile),
 ):
     """Przyznane kontrakty federalne USA. Bez q/company = lista najnowszych w okresie."""
+    _gate(prof, "gov_contracts")
     keywords = [q] if q and q.strip() else None
     data = gov.search_awarded_contracts(
         keywords=keywords,
@@ -2525,8 +2527,10 @@ def gov_contracts_latest(
     days: int = Query(30, ge=1, le=365, description="Ile dni wstecz"),
     limit: int = Query(40, ge=1, le=100),
     min_stars: int = Query(1, ge=1, le=3, description="Min importance stars 1-3"),
+    prof: Dict[str, Any] = Depends(get_profile),
 ):
     """Najnowsze przyznane kontrakty federalne (lista pod zakładkę Kontrakty USA)."""
+    _gate(prof, "gov_contracts")
     data = gov.latest_awarded_contracts(days=days, limit=limit, min_stars=min_stars)
     if not data.get("ok"):
         raise HTTPException(status_code=502, detail=data.get("error") or "USASpending error")
@@ -2539,8 +2543,10 @@ def gov_contracts_company(
     days: int = Query(365, ge=1, le=1825),
     limit: int = Query(25, ge=1, le=100),
     min_stars: int = Query(1, ge=1, le=3, description="Min importance stars 1-3"),
+    prof: Dict[str, Any] = Depends(get_profile),
 ):
     """Kontrakty przyznane firmie (po nazwie recipient)."""
+    _gate(prof, "gov_contracts")
     data = gov.search_by_company_name(name, days=days, limit=limit, min_stars=min_stars)
     if not data.get("ok"):
         raise HTTPException(status_code=502, detail=data.get("error") or "USASpending error")
@@ -2558,12 +2564,14 @@ def congress_trades_list(
     chamber: Optional[str] = Query(None, description="house | senate"),
     limit: int = Query(40, ge=1, le=100),
     min_stars: int = Query(1, ge=1, le=3, description="Min importance stars 1-3"),
+    prof: Dict[str, Any] = Depends(get_profile),
 ):
     """
     Congress STOCK Act disclosures (House + Senate).
-    Read is public like /gov/contracts; Pro gating is on the website tab.
+    Pro plan feature.
     Each row includes importance / importance_stars (1–3).
     """
+    _gate(prof, "congress_trades")
     data = congress.search_trades(
         ticker=ticker,
         action=action,
@@ -2581,8 +2589,10 @@ def congress_trades_ticker(
     symbol: str,
     limit: int = Query(40, ge=1, le=100),
     min_stars: int = Query(1, ge=1, le=3, description="Min importance stars 1-3"),
+    prof: Dict[str, Any] = Depends(get_profile),
 ):
-    """Congress disclosures for one ticker. Public read; Pro gating on website."""
+    """Congress disclosures for one ticker."""
+    _gate(prof, "congress_trades")
     data = congress.trades_for_ticker(symbol, limit=limit, min_stars=min_stars)
     if not data.get("ok"):
         raise HTTPException(status_code=502, detail=data.get("error") or "Congress trades upstream error")
@@ -2593,12 +2603,114 @@ def congress_trades_ticker(
 def congress_trades_latest(
     limit: int = Query(40, ge=1, le=100),
     min_stars: int = Query(1, ge=1, le=3, description="Min importance stars 1-3"),
+    prof: Dict[str, Any] = Depends(get_profile),
 ):
-    """Newest disclosures. Public read; Pro gating on website."""
+    """Newest disclosures."""
+    _gate(prof, "congress_trades")
     data = congress.latest_trades(limit=limit, min_stars=min_stars)
     if not data.get("ok"):
         raise HTTPException(status_code=502, detail=data.get("error") or "Congress trades upstream error")
     return data
+
+
+
+# ---------------------------------------------------------------------------
+# User portfolio watchlist (Pro) — stored on profiles.portfolio_tickers
+# SQL (once): alter table public.profiles add column if not exists portfolio_tickers text default '[]';
+# ---------------------------------------------------------------------------
+
+class PortfolioBody(BaseModel):
+    tickers: List[str] = Field(default_factory=list)
+
+
+def _parse_portfolio(raw: Any) -> List[str]:
+    import json as _json
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        seq = raw
+    else:
+        s = str(raw).strip()
+        if not s:
+            return []
+        try:
+            seq = _json.loads(s)
+        except Exception:
+            seq = [x.strip() for x in s.replace(";", ",").split(",")]
+    out, seen = [], set()
+    for x in seq:
+        u = str(x).upper().strip()
+        if not u or len(u) > 12 or u in seen:
+            continue
+        seen.add(u)
+        out.append(u)
+        if len(out) >= 40:
+            break
+    return out
+
+
+@app.get("/me/portfolio")
+def me_portfolio(prof: Dict[str, Any] = Depends(get_profile)):
+    _gate(prof, "portfolio")
+    raw = None
+    try:
+        full = auth.fetch_profile(prof["id"]) or prof
+        raw = full.get("portfolio_tickers")
+    except Exception:
+        raw = prof.get("portfolio_tickers")
+    tickers = _parse_portfolio(raw)
+    return {"ok": True, "tickers": tickers, "count": len(tickers)}
+
+
+@app.put("/me/portfolio")
+def me_portfolio_put(body: PortfolioBody, prof: Dict[str, Any] = Depends(get_profile)):
+    _gate(prof, "portfolio")
+    import json as _json
+    tickers = _parse_portfolio(body.tickers)
+    try:
+        auth._update_profile(prof["id"], {"portfolio_tickers": _json.dumps(tickers)})
+    except Exception as e:
+        # Column may be missing — still return list; client keeps localStorage
+        return {
+            "ok": True,
+            "tickers": tickers,
+            "count": len(tickers),
+            "persisted": False,
+            "warning": str(e)[:180],
+        }
+    return {"ok": True, "tickers": tickers, "count": len(tickers), "persisted": True}
+
+
+@app.post("/congress/portfolio/check")
+def congress_portfolio_check(body: PortfolioBody, prof: Dict[str, Any] = Depends(get_profile)):
+    """For each portfolio ticker, list matching Congress disclosures."""
+    _gate(prof, "congress_trades")
+    tickers = _parse_portfolio(body.tickers)
+    if not tickers:
+        return {"ok": True, "tickers": [], "matches": [], "summary": {"with_trades": 0, "total": 0}}
+    matches = []
+    with_trades = 0
+    for tk in tickers:
+        try:
+            data = congress.trades_for_ticker(tk, limit=12, min_stars=1)
+            rows = list(data.get("results") or []) if data.get("ok") else []
+        except Exception:
+            rows = []
+        if rows:
+            with_trades += 1
+        matches.append({
+            "ticker": tk,
+            "count": len(rows),
+            "has_congress_activity": bool(rows),
+            "trades": rows[:12],
+        })
+    return {
+        "ok": True,
+        "tickers": tickers,
+        "matches": matches,
+        "summary": {"with_trades": with_trades, "total": len(tickers)},
+        "disclaimer": "STOCK Act disclosures only. Not investment advice. Reporting lag applies.",
+    }
 
 
 # ---------------------------------------------------------------------------
