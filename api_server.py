@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "daily-atomic-precompute-v1"
+API_BUILD = "watchlist-us15-world10-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -611,10 +611,26 @@ def _bg_refresh_ticker(ticker: str, horizon_label: str) -> None:
 
 
 def _ticker_list_for_precompute() -> List[str]:
-    """Tylko oryginalne 12. Większa lista zjada kredyty Twelve i zostaje sama NVDA."""
+    """
+    Watchlist pod precompute + rankings.
+    ~15 US + ~10 global (Twelve Data symbols).
+    Dzienne pełne przeliczenie 1M+3M — pilnuj limitów API.
+    """
     return [
-        "NVDA", "INTC", "AMD", "CSCO", "XOM", "AMZN",
-        "AAPL", "MSFT", "META", "GOOGL", "JPM", "TSLA",
+        # --- United States (~15) ---
+        "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA",
+        "JPM", "XOM", "JNJ", "WMT", "AMD", "AVGO", "UNH", "CAT",
+        # --- Rest of world (~10) ---
+        "ASML",   # Netherlands
+        "TSM",    # Taiwan (ADR)
+        "SAP",    # Germany
+        "NVO",    # Denmark (ADR)
+        "TM",     # Japan Toyota (ADR)
+        "SONY",   # Japan (ADR)
+        "BABA",   # China (ADR)
+        "HSBC",   # UK (ADR)
+        "SHEL",   # UK Shell (ADR)
+        "BHP",    # Australia (ADR)
     ]
 
 
@@ -1266,23 +1282,12 @@ def rankings(
     order_l = (order or "top").strip().lower()
     if order_l not in ("top", "bottom"):
         order_l = "top"
-    # ZAWSZE te 12 — ranking nie może spaść do 9/1 spółki
-    CORE12 = [
-        "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META",
-        "TSLA", "JPM", "XOM", "CSCO", "AMD", "INTC",
-    ]
-    EXTRA = []
-    tick_list = list(getattr(core, "tickers", []) or [])
-    if not tick_list:
-        tick_list = _ticker_list_for_precompute()
-    seen = set()
-    full = []
-    for t in list(CORE12) + list(EXTRA) + list(tick_list) + _ticker_list_for_precompute():
+    # Pełna watchlista precompute (+ core.tickers jeśli dłuższa)
+    tick_list = list(_ticker_list_for_precompute())
+    for t in list(getattr(core, "tickers", []) or []):
         u = str(t).upper().strip()
-        if u and u not in seen:
-            seen.add(u)
-            full.append(u)
-    tick_list = full
+        if u and u not in tick_list:
+            tick_list.append(u)
 
     items: List[RankingItem] = []
     hz = "3M" if _horizon_days(horizon) > 30 else "1M"

@@ -4955,8 +4955,11 @@ def get_3year_perspective(ticker, fundamental_score=None):
 # LISTA TICKERÓW DOMYŚLNA (API / rankings)
 # ============================================================
 tickers = [
-    "NVDA", "INTC", "AMD", "CSCO", "XOM", "AMZN",
-    "AAPL", "MSFT", "META", "GOOGL", "JPM", "TSLA",
+    # US (~15)
+    "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA",
+    "JPM", "XOM", "JNJ", "WMT", "AMD", "AVGO", "UNH", "CAT",
+    # World (~10)
+    "ASML", "TSM", "SAP", "NVO", "TM", "SONY", "BABA", "HSBC", "SHEL", "BHP",
 ]
 all_data = {}
 stock_analysis_data_1m = []
