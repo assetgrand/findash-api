@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "plans-ai-pro-portfolio-v1"
+API_BUILD = "cache-swap-fix-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -635,83 +635,102 @@ def _ticker_list_for_precompute() -> List[str]:
 
 
 def _precompute_all_once() -> None:
-    """Jedna pełna runda dzienna: liczy do BUILD, użytkownicy widzą stare LIVE aż do SWAP."""
+    """
+    Dzienna runda:
+      1) policz prognozy 1M/3M → BUILD
+      2) natychmiast SWAP do LIVE (żeby UI nie było puste)
+      3) dopiero potem ciężkie moduły (fund/3Y/hybrid/…) — nie mogą blokować swapu
+    """
     global _PRECOMPUTE_BUILDING
-    # Rate-limit: nie dobijaj Twelve; stary cache zostaje widoczny dla userów
     try:
         if getattr(core, "_twelve_in_cooldown", lambda: False)():
             print("[precompute] pause round — Twelve cooldown (serving last known cache)")
             _PRECOMPUTE_STATUS["last_error"] = "twelve cooldown — serving cached forecasts"
             _PRECOMPUTE_STATUS["running"] = False
-            _pc_disk_load()  # upewnij się że cache z dysku jest w pamięci
+            _pc_disk_load()
             return
     except Exception:
         pass
+
     tickers = _ticker_list_for_precompute()
     _PRECOMPUTE_STATUS["running"] = True
     _PRECOMPUTE_STATUS["tickers_total"] = len(tickers)
     _PRECOMPUTE_STATUS["tickers_done"] = 0
     _PRECOMPUTE_STATUS["last_error"] = None
     _PRECOMPUTE_STATUS["started_ts"] = time.time()
-    # Staging buffer — LIVE untouched until successful swap
+
     with _PRECOMPUTE_LOCK:
         _PRECOMPUTE_BUILD.clear()
     _PRECOMPUTE_BUILDING = True
     print("[precompute] BUILD start (live cache still served)")
-    # Akcje 1M+3M NAJPIERW. Krypto / backtest / AI NIE startują w tej samej rundzie —
-    # one dobijały Twelve zanim reszta oryginalnych 12 zdążyła się policzyć.
-    # Najpierw 1M dla WSZYSTKICH 12 (ranking miesięczny), potem 3M.
-    # Brakujące najpierw — żeby nie utknąć na jednej NVDA.
-    # Daily full rebuild into BUILD: always all tickers × 1M+3M (LIVE stays until swap)
+
     jobs = []
     for hz in ("1M", "3M"):
         for x in tickers:
             jobs.append((x, hz))
     print(f"[precompute] jobs={len(jobs)} daily full rebuild → BUILD (1M then 3M)")
     done_tickers = set()
-    for t, hz in jobs:
+    stored = 0
+    try:
+        for t, hz in jobs:
+            try:
+                if getattr(core, "_twelve_in_cooldown", lambda: False)():
+                    print("[precompute] cooldown — stop new Twelve calls")
+                    _PRECOMPUTE_STATUS["last_error"] = "twelve cooldown — partial cache kept"
+                    break
+            except Exception:
+                pass
+            _PRECOMPUTE_STATUS["last_ticker"] = f"{t}/{hz}"
+            try:
+                data = _analyze_one(t, hz, fast=False, quality=True)
+                if data and data.get("current_price") is not None:
+                    _pc_store(t, hz, data)
+                    stored += 1
+                    print(
+                        f"[precompute] ok {t}/{hz} hit={data.get('hit_rate')} "
+                        f"chg={data.get('predicted_change_pct')}"
+                    )
+            except Exception as e:
+                msg = f"{t}/{hz}: {e}"
+                print("[precompute]", msg)
+                _PRECOMPUTE_STATUS["last_error"] = msg
+            done_tickers.add(t)
+            _PRECOMPUTE_STATUS["tickers_done"] = len(done_tickers)
+            time.sleep(_PRECOMPUTE_PAUSE)
+    finally:
+        # SWAP ZAWSZE zaraz po prognozach — zanim moduły (moduły potrafią wisieć godzinami)
+        _PRECOMPUTE_BUILDING = False
+        swapped = False
         try:
-            if getattr(core, "_twelve_in_cooldown", lambda: False)():
-                print(f"[precompute] cooldown — entries kept, stop new Twelve calls")
-                _PRECOMPUTE_STATUS["last_error"] = "twelve cooldown — partial cache kept"
-                break
-        except Exception:
-            pass
-        _PRECOMPUTE_STATUS["last_ticker"] = f"{t}/{hz}"
-        try:
-            data = _analyze_one(t, hz, fast=False, quality=True)
-            if data and data.get("current_price") is not None:
-                _pc_store(t, hz, data)
-                print(f"[precompute] ok {t}/{hz} hit={data.get('hit_rate')} chg={data.get('predicted_change_pct')}")
+            with _PRECOMPUTE_LOCK:
+                live_n = len(_PRECOMPUTE)
+                build_n = len(_PRECOMPUTE_BUILD)
+            # Jeśli LIVE puste, publikuj cokolwiek z BUILD (nawet < 85%)
+            ratio = 0.0 if live_n == 0 else 0.85
+            swapped = _pc_swap_build_to_live(min_ratio=ratio)
+            if not swapped and build_n > 0 and live_n == 0:
+                # twardy fallback
+                swapped = _pc_swap_build_to_live(min_ratio=0.0)
         except Exception as e:
-            msg = f"{t}/{hz}: {e}"
-            print("[precompute]", msg)
-            _PRECOMPUTE_STATUS["last_error"] = msg
-        done_tickers.add(t)
-        _PRECOMPUTE_STATUS["tickers_done"] = len(done_tickers)
-        time.sleep(_PRECOMPUTE_PAUSE)
+            print("[precompute] swap error:", e)
+            _PRECOMPUTE_STATUS["last_error"] = f"swap: {e}"
+        with _PRECOMPUTE_LOCK:
+            _PRECOMPUTE_BUILD.clear()
+            n = len(_PRECOMPUTE)
+        _PRECOMPUTE_STATUS["last_full_run_ts"] = time.time()
+        print(f"[precompute] forecasts done live_entries={n} stored={stored} swapped={swapped}")
 
-    # After forecasts: modules (fund/3Y/hybrid/reports/signals/crypto/backtest)
+    # Moduły PO swapie — błąd/zwisa nie blokuje forecast cache
     try:
         _precompute_modules_once(tickers)
     except Exception as e:
         print("[precompute] modules error:", e)
         _PRECOMPUTE_STATUS["last_error"] = f"modules: {e}"
-
-    # Publish BUILD → LIVE only if rebuild is complete enough; else keep old live
-    _PRECOMPUTE_BUILDING = False
-    swapped = False
-    try:
-        swapped = _pc_swap_build_to_live(min_ratio=0.85)
-    except Exception as e:
-        print("[precompute] swap error:", e)
-        _PRECOMPUTE_STATUS["last_error"] = f"swap: {e}"
-    with _PRECOMPUTE_LOCK:
-        _PRECOMPUTE_BUILD.clear()
-        n = len(_PRECOMPUTE)
-    _PRECOMPUTE_STATUS["last_full_run_ts"] = time.time()
-    _PRECOMPUTE_STATUS["running"] = False
-    print(f"[precompute] done live_entries={n} swapped={swapped}")
+    finally:
+        _PRECOMPUTE_STATUS["running"] = False
+        with _PRECOMPUTE_LOCK:
+            n = len(_PRECOMPUTE)
+        print(f"[precompute] done live_entries={n}")
 
 
 
@@ -1247,16 +1266,35 @@ def analyze(
     days = _horizon_days(horizon)
     hz = _horizon_label(horizon)
 
-    # CACHE-ONLY: user path never calls Twelve. refresh ignored for live compute.
+    # Prefer precompute cache. If LIVE empty (e.g. after deploy before first swap),
+    # compute this one ticker once and store — better than permanent 503 / empty UI.
     cached = _pc_get(t, hz, allow_stale=True)
     if not (
         cached
         and cached.get("current_price") is not None
         and cached.get("predicted_change_pct") is not None
     ):
-        raise _cache_miss("Forecast", t)
-    cached = dict(cached)
-    cached["cached"] = True
+        try:
+            data = _analyze_one(t, hz, fast=False, quality=True)
+            if data and data.get("current_price") is not None:
+                _pc_store(t, hz, data)
+                cached = dict(data)
+                cached["cached"] = False
+            else:
+                raise _cache_miss("Forecast", t)
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Forecast for {t} unavailable (cache empty and live compute failed: "
+                    f"{str(e)[:160]}). Wait for precompute or retry."
+                ),
+            )
+    else:
+        cached = dict(cached)
+        cached["cached"] = True
     cached.pop("fast_mode", None)
     if (prof.get("plan") or "demo").lower() == "demo":
         new_c = auth.increment_analyze(prof["id"], int(prof.get("analyze_count") or 0))
