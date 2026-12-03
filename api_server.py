@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "cache-swap-fix-v1"
+API_BUILD = "no-hang-cache-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -498,10 +498,19 @@ def _pc_store(ticker: str, horizon_label: str, data: Dict[str, Any]) -> None:
     with _PRECOMPUTE_LOCK:
         if _PRECOMPUTE_BUILDING:
             _PRECOMPUTE_BUILD[key] = entry
-            # Do NOT touch live _PRECOMPUTE and do NOT disk-save partial build
-            return
-        _PRECOMPUTE[key] = entry
-    # Live path only: persist so restart still has data
+            # Fresh deploy / empty LIVE: publish each finished ticker immediately
+            # so UI is not dead until full end-of-round swap.
+            if len(_PRECOMPUTE) < 8:
+                _PRECOMPUTE[key] = entry
+                try:
+                    # save outside would need release; quick path below
+                    pass
+                except Exception:
+                    pass
+            else:
+                return
+        else:
+            _PRECOMPUTE[key] = entry
     try:
         _pc_disk_save()
     except Exception:
@@ -1243,6 +1252,25 @@ def list_tickers():
     return {"tickers": list(getattr(core, "tickers", []))}
 
 
+
+@app.get("/public/cache")
+def public_cache_tickers():
+    """No auth — list what is ready in LIVE precompute (debug / front checks)."""
+    _pc_disk_load()
+    keys = []
+    with _PRECOMPUTE_LOCK:
+        keys = sorted(_PRECOMPUTE.keys())
+    tickers_1m = sorted({k.split("|")[0] for k in keys if k.endswith("|1M")})
+    tickers_3m = sorted({k.split("|")[0] for k in keys if k.endswith("|3M")})
+    return {
+        "ok": True,
+        "entries": len(keys),
+        "tickers_1m": tickers_1m,
+        "tickers_3m": tickers_3m,
+        "build": API_BUILD,
+    }
+
+
 @app.get("/analyze/{ticker}", response_model=AnalyzeResponse)
 def analyze(
     ticker: str,
@@ -1266,35 +1294,31 @@ def analyze(
     days = _horizon_days(horizon)
     hz = _horizon_label(horizon)
 
-    # Prefer precompute cache. If LIVE empty (e.g. after deploy before first swap),
-    # compute this one ticker once and store — better than permanent 503 / empty UI.
+    # CACHE ONLY — never block HTTP on live Twelve calls (browser shows Failed to fetch).
     cached = _pc_get(t, hz, allow_stale=True)
     if not (
         cached
         and cached.get("current_price") is not None
         and cached.get("predicted_change_pct") is not None
     ):
+        avail = []
         try:
-            data = _analyze_one(t, hz, fast=False, quality=True)
-            if data and data.get("current_price") is not None:
-                _pc_store(t, hz, data)
-                cached = dict(data)
-                cached["cached"] = False
-            else:
-                raise _cache_miss("Forecast", t)
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    f"Forecast for {t} unavailable (cache empty and live compute failed: "
-                    f"{str(e)[:160]}). Wait for precompute or retry."
-                ),
-            )
-    else:
-        cached = dict(cached)
-        cached["cached"] = True
+            with _PRECOMPUTE_LOCK:
+                for k in list(_PRECOMPUTE.keys())[:40]:
+                    if str(k).endswith(f"|{hz}"):
+                        avail.append(str(k).split("|")[0])
+        except Exception:
+            pass
+        hint = (", ".join(sorted(set(avail))[:12]) if avail else "none yet — wait for precompute")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"Forecast for {t}/{hz} is not in cache. "
+                f"Use a precomputed ticker or wait. Available now: {hint}"
+            ),
+        )
+    cached = dict(cached)
+    cached["cached"] = True
     cached.pop("fast_mode", None)
     if (prof.get("plan") or "demo").lower() == "demo":
         new_c = auth.increment_analyze(prof["id"], int(prof.get("analyze_count") or 0))
