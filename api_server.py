@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "no-hang-cache-v1"
+API_BUILD = "commercial25-live-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -498,17 +498,8 @@ def _pc_store(ticker: str, horizon_label: str, data: Dict[str, Any]) -> None:
     with _PRECOMPUTE_LOCK:
         if _PRECOMPUTE_BUILDING:
             _PRECOMPUTE_BUILD[key] = entry
-            # Fresh deploy / empty LIVE: publish each finished ticker immediately
-            # so UI is not dead until full end-of-round swap.
-            if len(_PRECOMPUTE) < 8:
-                _PRECOMPUTE[key] = entry
-                try:
-                    # save outside would need release; quick path below
-                    pass
-                except Exception:
-                    pass
-            else:
-                return
+            # Always publish to LIVE immediately — deploy must not leave UI empty for hours
+            _PRECOMPUTE[key] = entry
         else:
             _PRECOMPUTE[key] = entry
     try:
@@ -621,25 +612,16 @@ def _bg_refresh_ticker(ticker: str, horizon_label: str) -> None:
 
 def _ticker_list_for_precompute() -> List[str]:
     """
-    Watchlist pod precompute + rankings.
-    ~15 US + ~10 global (Twelve Data symbols).
-    Dzienne pełne przeliczenie 1M+3M — pilnuj limitów API.
+    Watchlista komercyjna (~25): duże US + globalne ADR / blue chips.
+    LIVE jest uzupełniane na bieżąco (progressive), więc UI nie czeka na całą rundę.
     """
     return [
-        # --- United States (~15) ---
+        # US mega / large
         "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA",
-        "JPM", "XOM", "JNJ", "WMT", "AMD", "AVGO", "UNH", "CAT",
-        # --- Rest of world (~10) ---
-        "ASML",   # Netherlands
-        "TSM",    # Taiwan (ADR)
-        "SAP",    # Germany
-        "NVO",    # Denmark (ADR)
-        "TM",     # Japan Toyota (ADR)
-        "SONY",   # Japan (ADR)
-        "BABA",   # China (ADR)
-        "HSBC",   # UK (ADR)
-        "SHEL",   # UK Shell (ADR)
-        "BHP",    # Australia (ADR)
+        "JPM", "V", "XOM", "JNJ", "WMT", "AMD", "AVGO", "UNH",
+        "CAT", "BAC",
+        # Global / ADR
+        "ASML", "TSM", "SAP", "NVO", "TM", "SONY", "BABA", "HSBC",
     ]
 
 
