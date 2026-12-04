@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "commercial25-live-v1"
+API_BUILD = "public-sample-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -1251,6 +1251,36 @@ def public_cache_tickers():
         "tickers_3m": tickers_3m,
         "build": API_BUILD,
     }
+
+
+
+@app.get("/public/sample/{ticker}")
+def public_sample_analyze(ticker: str, horizon: str = Query("1M")):
+    """No auth. Returns cached forecast only — for browser/debug when frontend shows Failed to fetch."""
+    _pc_disk_load()
+    tck = (ticker or "").upper().strip()
+    hz = (horizon or "1M").upper().strip()
+    if hz not in ("1M", "3M"):
+        hz = "1M"
+    cached = _pc_get(tck, hz, allow_stale=True)
+    if not cached or cached.get("current_price") is None:
+        raise HTTPException(
+            status_code=503,
+            detail=f"No cached forecast for {tck}/{hz}. See /public/cache",
+        )
+    out = {
+        "ok": True,
+        "ticker": tck,
+        "horizon": hz,
+        "current_price": cached.get("current_price"),
+        "predicted_change_pct": cached.get("predicted_change_pct"),
+        "predicted_price": cached.get("predicted_price"),
+        "direction": cached.get("direction"),
+        "hit_rate": cached.get("hit_rate"),
+        "cached": True,
+        "note": "Public sample only. App /analyze still requires login.",
+    }
+    return out
 
 
 @app.get("/analyze/{ticker}", response_model=AnalyzeResponse)
@@ -2666,6 +2696,25 @@ def congress_trades_latest(
 
 class PortfolioBody(BaseModel):
     tickers: List[str] = Field(default_factory=list)
+
+
+class AiFeedbackBody(BaseModel):
+    ticker: str
+    hit_rate: Optional[float] = None
+    note: Optional[str] = None
+    narrative_ok: Optional[bool] = None
+    horizon: Optional[str] = "3M"
+    quality: Optional[str] = None
+    predicted_change_pct: Optional[float] = None
+
+
+class AiOutcomeBody(BaseModel):
+    ticker: str
+    horizon: Optional[str] = "3M"
+    predicted_change_pct: Optional[float] = None
+    realized_change_pct: Optional[float] = None
+    hit_rate_at_forecast: Optional[float] = None
+    note: Optional[str] = None
 
 
 def _parse_portfolio(raw: Any) -> List[str]:
