@@ -22,7 +22,7 @@ import auth_plans as auth
 # --- import logiki analitycznej (bez GUI) ---
 import core_analysis as core
 
-API_BUILD = "public-sample-v1"
+API_BUILD = "fast12-live-v1"
 PRECOMPUTE_GEN = "hide-hit35-v1"
 import hybrid_engine as hybrid
 import report_engine as reports
@@ -612,16 +612,12 @@ def _bg_refresh_ticker(ticker: str, horizon_label: str) -> None:
 
 def _ticker_list_for_precompute() -> List[str]:
     """
-    Watchlista komercyjna (~25): duże US + globalne ADR / blue chips.
-    LIVE jest uzupełniane na bieżąco (progressive), więc UI nie czeka na całą rundę.
+    Krótka watchlista (12) — szybszy precompute, mniej limitów Twelve.
+    LIVE uzupełniane na bieżąco (progressive).
     """
     return [
-        # US mega / large
-        "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA",
-        "JPM", "V", "XOM", "JNJ", "WMT", "AMD", "AVGO", "UNH",
-        "CAT", "BAC",
-        # Global / ADR
-        "ASML", "TSM", "SAP", "NVO", "TM", "SONY", "BABA", "HSBC",
+        "AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META",
+        "TSLA", "JPM", "AMD", "AVGO", "JNJ", "WMT",
     ]
 
 
